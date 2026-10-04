@@ -1,0 +1,4 @@
+# Copy this file to the project root as "db.properties" and edit the values.
+db.url=jdbc:mysql://localhost:3306/timetracker
+db.user=root
+db.password=your_password_here
