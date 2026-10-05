@@ -115,5 +115,9 @@ Expected output: `SUCCESS: connected to jdbc:mysql://localhost:3306/timetracker`
 - CSV export of reports and a simple bar chart
 - Unit tests for `ReportService` and `TimerService`
 
-## Team
-- Sultan - _add the other team members and their roles here_
+## 👥 Team Members
+
+* **Arjun** – Project Leader
+* **Maroof Sultan** – Team Member
+* **Aman Jha** – Team Member
+* **Ajay Goud** – Team Member
