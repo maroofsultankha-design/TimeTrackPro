@@ -5,42 +5,42 @@ CREATE DATABASE IF NOT EXISTS timetracker
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE timetracker;
 
--- 1) Application users (passwords are stored as salted SHA-256 hashes)
+-- 1) Accounts. Passwords are stored as salted SHA-256 hashes ("salt:hash").
 CREATE TABLE IF NOT EXISTS users (
   user_id        INT AUTO_INCREMENT PRIMARY KEY,
-  username       VARCHAR(50)  NOT NULL UNIQUE,
+  name           VARCHAR(100) NOT NULL,
+  email          VARCHAR(150) NOT NULL UNIQUE,
   password_hash  VARCHAR(255) NOT NULL,
-  created_at     TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+  role           ENUM('ADMIN','USER') NOT NULL DEFAULT 'USER',
+  created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2) Projects belong to one user
-CREATE TABLE IF NOT EXISTS projects (
-  project_id   INT AUTO_INCREMENT PRIMARY KEY,
-  user_id      INT          NOT NULL,
-  name         VARCHAR(100) NOT NULL,
-  description  TEXT,
-  CONSTRAINT fk_project_user FOREIGN KEY (user_id)
-    REFERENCES users(user_id) ON DELETE CASCADE
+-- 2) One row per block of work. Deleting a user removes their logs.
+CREATE TABLE IF NOT EXISTS time_logs (
+  log_id            INT AUTO_INCREMENT PRIMARY KEY,
+  user_id           INT           NOT NULL,
+  log_date          DATE          NOT NULL,
+  start_time        TIME          NOT NULL,
+  end_time          TIME          NOT NULL,
+  hours             DECIMAL(5,2)  NOT NULL,
+  task_description  VARCHAR(255)  NOT NULL,
+  CONSTRAINT fk_log_user FOREIGN KEY (user_id)
+    REFERENCES users(user_id) ON DELETE CASCADE,
+  CONSTRAINT chk_log_times CHECK (end_time > start_time),
+  INDEX idx_log_user_date (user_id, log_date)
 );
 
--- 3) Tasks belong to one project
-CREATE TABLE IF NOT EXISTS tasks (
-  task_id     INT AUTO_INCREMENT PRIMARY KEY,
-  project_id  INT          NOT NULL,
-  title       VARCHAR(100) NOT NULL,
-  status      ENUM('OPEN','DONE') NOT NULL DEFAULT 'OPEN',
-  CONSTRAINT fk_task_project FOREIGN KEY (project_id)
-    REFERENCES projects(project_id) ON DELETE CASCADE
+-- 3) Organisation policy edited by the Admin (key/value rows).
+CREATE TABLE IF NOT EXISTS system_settings (
+  setting_key    VARCHAR(50)  PRIMARY KEY,
+  setting_value  VARCHAR(100) NOT NULL
 );
 
--- 4) One row per tracked work session
-CREATE TABLE IF NOT EXISTS time_entries (
-  entry_id          INT AUTO_INCREMENT PRIMARY KEY,
-  task_id           INT      NOT NULL,
-  start_time        DATETIME NOT NULL,
-  end_time          DATETIME NULL,
-  duration_seconds  INT      NOT NULL DEFAULT 0,
-  CONSTRAINT fk_entry_task FOREIGN KEY (task_id)
-    REFERENCES tasks(task_id) ON DELETE CASCADE,
-  INDEX idx_entry_start (start_time)
-);
+INSERT IGNORE INTO system_settings (setting_key, setting_value) VALUES
+  ('work_start', '09:00'), ('work_end', '18:00'), ('daily_hours', '8.0'),
+  ('break_start', '13:00'), ('break_minutes', '60');
+
+-- 4) First administrator.  Login: admin@timetrack.com / admin123  (change it after the first sign-in)
+INSERT IGNORE INTO users (name, email, password_hash, role) VALUES
+  ('Administrator', 'admin@timetrack.com',
+   'KavJz9fkJXZA0I+M13UQOg==:eRP++yPhJG35Ahhx0EV51rlcDXV4rODRuds/VsFkjeA=', 'ADMIN');

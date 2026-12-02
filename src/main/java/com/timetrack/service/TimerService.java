@@ -1,44 +1,46 @@
 package com.timetrack.service;
 
-import com.timetrack.dao.GenericDAO;
 import com.timetrack.exception.DatabaseException;
 import com.timetrack.exception.InvalidTimerStateException;
-import com.timetrack.model.TimeEntry;
+import com.timetrack.exception.ValidationException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.function.Consumer;
 
 /**
  * Stop-watch that runs on its own worker thread (multithreading).
  * All state-changing methods are {@code synchronized} so the UI thread and the
  * timer thread never see a half-updated state (synchronization).
- * Elapsed time is computed from wall-clock instants, so it never drifts.
+ * When stopped, the session is saved as a normal time log for the signed-in user.
  */
 public class TimerService implements Runnable {
 
     /** The three states of the timer state machine. */
     public enum State { IDLE, RUNNING, PAUSED }
 
-    private final GenericDAO<TimeEntry> entryDAO;
+    private final TimeLogService logService;
+    private final int userId;
     private final Consumer<Long> tickListener;   // called ~4x per second while running
 
     private Thread worker;
     private State state = State.IDLE;
-    private int taskId;
+    private String task = "";
     private LocalDateTime startedAt;
     private Instant segmentStart;                 // start of the current running segment
     private long accumulatedSeconds;              // seconds from earlier segments (before pauses)
 
-    public TimerService(GenericDAO<TimeEntry> entryDAO, Consumer<Long> tickListener) {
-        this.entryDAO = entryDAO;
+    public TimerService(TimeLogService logService, int userId, Consumer<Long> tickListener) {
+        this.logService = logService;
+        this.userId = userId;
         this.tickListener = tickListener;
     }
 
     /** Starts timing the given task. */
-    public synchronized void start(int taskId) {
+    public synchronized void start(String taskDescription) {
         if (state != State.IDLE) throw new InvalidTimerStateException("A timer is already active.");
-        this.taskId = taskId;
+        this.task = taskDescription;
         this.startedAt = LocalDateTime.now();
         this.segmentStart = Instant.now();
         this.accumulatedSeconds = 0;
@@ -48,14 +50,12 @@ public class TimerService implements Runnable {
         worker.start();
     }
 
-    /** Pauses a running timer. */
     public synchronized void pause() {
         if (state != State.RUNNING) throw new InvalidTimerStateException("Timer is not running.");
         accumulatedSeconds += Duration.between(segmentStart, Instant.now()).getSeconds();
         state = State.PAUSED;
     }
 
-    /** Continues a paused timer. */
     public synchronized void resume() {
         if (state != State.PAUSED) throw new InvalidTimerStateException("Timer is not paused.");
         segmentStart = Instant.now();
@@ -63,18 +63,36 @@ public class TimerService implements Runnable {
     }
 
     /**
-     * Stops the timer and saves the session. If saving fails the timer keeps its
-     * state, so the user can retry without losing the tracked time.
+     * Stops the timer and saves the session as a time log (start/end rounded to the minute).
+     * If saving fails the timer keeps its state so no tracked time is lost.
+     * @return confirmation message
      */
-    public synchronized TimeEntry stop() throws DatabaseException {
+    public synchronized String stop() throws ValidationException, DatabaseException {
         if (state == State.IDLE) throw new InvalidTimerStateException("No active timer to stop.");
-        long total = getElapsedSeconds();
-        TimeEntry entry = new TimeEntry(0, taskId, startedAt, LocalDateTime.now(), total);
-        entry.setId(entryDAO.add(entry));         // may throw DatabaseException
+        if (getElapsedSeconds() < 60) {
+            throw new ValidationException("Sessions shorter than one minute are not saved. "
+                    + "Keep working, or press Discard.");
+        }
+        LocalDateTime start = startedAt.truncatedTo(ChronoUnit.MINUTES);
+        LocalDateTime end = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES);
+        if (!end.toLocalDate().equals(start.toLocalDate())) {   // sessions crossing midnight end at 23:59
+            end = start.toLocalDate().atTime(23, 59);
+        }
+        String message = logService.addLog(userId, start.toLocalDate(), start.toLocalTime(), end.toLocalTime(), task);
+        reset();
+        return message;
+    }
+
+    /** Throws the running session away without saving. */
+    public synchronized void discard() {
+        if (state == State.IDLE) throw new InvalidTimerStateException("No active timer to discard.");
+        reset();
+    }
+
+    private void reset() {
         state = State.IDLE;
-        worker.interrupt();
+        if (worker != null) worker.interrupt();
         worker = null;
-        return entry;
     }
 
     public synchronized long getElapsedSeconds() {
@@ -86,7 +104,6 @@ public class TimerService implements Runnable {
     }
 
     public synchronized State getState() { return state; }
-    public synchronized int getActiveTaskId() { return taskId; }
 
     /** Worker thread body: wakes up regularly and reports the elapsed time. */
     @Override
